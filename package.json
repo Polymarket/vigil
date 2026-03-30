@@ -1,0 +1,24 @@
+{
+  "name": "vigil",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@octokit/auth-oauth-device": "^8.0.3",
+    "@octokit/graphql": "^9.0.3",
+    "@octokit/rest": "^22.0.1",
+    "@vercel/sdk": "^1.19.11",
+    "convex": "^1.34.1",
+    "convex-helpers": "^0.1.114",
+    "hono": "^4.12.9"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.2"
+  }
+}
