@@ -24,7 +24,10 @@ export default defineSchema({
     teamId: v.optional(v.string()),
     vercelUsername: v.optional(v.string()),
     scopes: v.optional(v.string()),
-  }).index("by_userId_provider", ["userId", "provider"]),
+    lastNotificationsModified: v.optional(v.string()),
+  })
+    .index("by_userId_provider", ["userId", "provider"])
+    .index("by_provider", ["provider"]),
 
   pullRequests: defineTable({
     userId: v.id("users"),
@@ -67,6 +70,7 @@ export default defineSchema({
     lastSyncedAt: v.number(),
   })
     .index("by_userId", ["userId"])
+    .index("by_userId_state", ["userId", "state"])
     .index("by_ghNodeId", ["ghNodeId"])
     .index("by_repo_number", ["repo", "number"]),
 
