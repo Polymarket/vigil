@@ -1,0 +1,123 @@
+@import "tailwindcss";
+
+@theme {
+  /* --- Existing shadcn tokens --- */
+  --color-background: #141618;
+  --color-foreground: #fafafa;
+  --color-card: #0a0a0f;
+  --color-card-foreground: #fafafa;
+  --color-popover: #09090b;
+  --color-popover-foreground: #fafafa;
+  --color-primary: #fafafa;
+  --color-primary-foreground: #18181b;
+  --color-secondary: #27272a;
+  --color-secondary-foreground: #fafafa;
+  --color-muted: #27272a;
+  --color-muted-foreground: #a1a1aa;
+  --color-accent: #27272a;
+  --color-accent-foreground: #fafafa;
+  --color-destructive: #7f1d1d;
+  --color-destructive-foreground: #fafafa;
+  --color-border: #27272a;
+  --color-input: #27272a;
+  --color-ring: #d4d4d8;
+  --radius: 0.5rem;
+
+  /* --- Design system colors --- */
+  --color-page: #141618;
+  --color-surface: #181a1b;
+  --color-surface-dark: #131416;
+  --color-border-card: #333333;
+  --color-border-btn: #272e35;
+  --color-text-title: #eef1f1;
+  --color-text-muted: #60626c;
+  --color-text-secondary: #6b6e7a;
+  --color-text-timestamp: #8d909a;
+  --color-text-btn: #c8cfcf;
+  --color-status-cyan: #05aacc;
+  --color-status-amber: #bd9700;
+  --color-status-amber-dim: #6c5c1c;
+  --color-status-red: #f55b55;
+  --color-diff-add: #68ca89;
+  --color-diff-del: #c05d59;
+  --color-pr-cyan: #05aacc;
+  --color-pr-purple: #a481e6;
+  --color-pr-red: #f55b55;
+  --color-pr-gray: #8d909a;
+  --color-tab-inactive: #a0a3b1;
+  --color-tab-count-dim: #4e525f;
+  --color-tab-active-text: #1d1f24;
+
+  /* --- Font families --- */
+  --font-heading: "Bricolage Grotesque", sans-serif;
+  --font-sans: "Inter", sans-serif;
+  --font-mono: "Geist Mono", monospace;
+}
+
+/* --- Typography utilities --- */
+
+@utility text-heading {
+  font-family: var(--font-heading);
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 28px;
+  letter-spacing: -0.33px;
+}
+
+@utility text-title {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: normal;
+  letter-spacing: -0.33px;
+}
+
+@utility text-label {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: normal;
+  letter-spacing: -0.33px;
+}
+
+@utility text-body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 24px;
+  letter-spacing: -0.33px;
+}
+
+@utility text-body-semibold {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: normal;
+}
+
+@utility text-mono {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: normal;
+}
+
+@utility text-mono-sm {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: normal;
+  letter-spacing: -0.33px;
+}
+
+body {
+  background-color: var(--color-page);
+  color: var(--color-foreground);
+  font-family: var(--font-sans);
+  overflow: hidden;
+}
+
+/* Only the top drag bar is draggable, not the whole window */
+[data-drag-region] {
+  -webkit-app-region: drag;
+}
