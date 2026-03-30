@@ -3,12 +3,13 @@
 import { v } from "convex/values";
 import { internalAction } from "./_generated/server";
 import type { ActionCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { graphql } from "@octokit/graphql";
 
 const PR_QUERY = `
-query MyOpenPRs($query: String!, $first: Int!) {
-  search(type: ISSUE, query: $query, first: $first) {
+query MyOpenPRs($searchQuery: String!, $first: Int!) {
+  search(type: ISSUE, query: $searchQuery, first: $first) {
     nodes {
       ... on PullRequest {
         id
@@ -26,6 +27,7 @@ query MyOpenPRs($query: String!, $first: Int!) {
         baseRefName
         repository { nameWithOwner }
         author { login avatarUrl }
+        mergeable
         reviewDecision
         reviews(last: 5) {
           nodes { author { login } state submittedAt }
@@ -67,6 +69,7 @@ interface PRNode {
   baseRefName: string;
   repository: { nameWithOwner: string };
   author: { login: string; avatarUrl: string };
+  mergeable: string; // MERGEABLE | CONFLICTING | UNKNOWN
   reviewDecision: string | null;
   reviews: {
     nodes: { author: { login: string }; state: string; submittedAt: string }[];
@@ -88,20 +91,29 @@ interface PRNode {
   };
 }
 
+type NotificationType =
+  | "DEPLOY_READY"
+  | "DEPLOY_FAILED"
+  | "DEPLOY_STARTED"
+  | "PR_APPROVED"
+  | "PR_CHANGES_REQ"
+  | "PR_MERGED"
+  | "PROD_DEPLOYED";
+
 function mapPRNode(node: PRNode) {
   const rollup =
     node.commits.nodes[0]?.commit?.statusCheckRollup ?? null;
   const checks: { name: string; status: string; conclusion?: string }[] = [];
   if (rollup) {
-    for (const ctx of rollup.contexts.nodes) {
-      if ("name" in ctx) {
+    for (const c of rollup.contexts.nodes) {
+      if ("name" in c) {
         checks.push({
-          name: ctx.name,
-          status: ctx.status,
-          conclusion: ctx.conclusion ?? undefined,
+          name: c.name,
+          status: c.status,
+          conclusion: c.conclusion ?? undefined,
         });
-      } else if ("context" in ctx) {
-        checks.push({ name: ctx.context, status: ctx.state });
+      } else if ("context" in c) {
+        checks.push({ name: c.context, status: c.state });
       }
     }
   }
@@ -123,6 +135,7 @@ function mapPRNode(node: PRNode) {
     repo: node.repository.nameWithOwner,
     authorLogin: node.author.login,
     authorAvatarUrl: node.author.avatarUrl,
+    mergeable: node.mergeable ?? undefined,
     reviewDecision: node.reviewDecision ?? undefined,
     reviews: node.reviews.nodes.map((r) => ({
       author: r.author.login,
@@ -137,29 +150,68 @@ function mapPRNode(node: PRNode) {
 async function fetchAndUpsertPRs(
   ctx: ActionCtx,
   account: {
-    userId: string;
+    userId: Id<"users">;
     accessToken: string;
     githubLogin: string;
     githubOrg?: string;
   },
 ) {
   const org = account.githubOrg;
-  const searchQuery = org
-    ? `author:${account.githubLogin} is:pr is:open org:${org}`
-    : `author:${account.githubLogin} is:pr is:open`;
-
   const graphqlWithAuth = graphql.defaults({
     headers: { authorization: `token ${account.accessToken}` },
   });
 
-  const result: { search: { nodes: PRNode[] } } = await graphqlWithAuth(
-    PR_QUERY,
-    { query: searchQuery, first: 50 },
-  );
+  // Fetch open PRs authored by user
+  const openAuthorQuery = org
+    ? `author:${account.githubLogin} is:pr is:open org:${org}`
+    : `author:${account.githubLogin} is:pr is:open`;
 
-  for (const node of result.search.nodes) {
+  // Fetch open PRs the user is involved in (committed to, reviewed, etc.)
+  const openInvolvesQuery = org
+    ? `involves:${account.githubLogin} -author:${account.githubLogin} is:pr is:open org:${org}`
+    : `involves:${account.githubLogin} -author:${account.githubLogin} is:pr is:open`;
+
+  const [openAuthorResult, openInvolvesResult] = await Promise.all([
+    graphqlWithAuth<{ search: { nodes: PRNode[] } }>(PR_QUERY, { searchQuery: openAuthorQuery, first: 50 }),
+    graphqlWithAuth<{ search: { nodes: PRNode[] } }>(PR_QUERY, { searchQuery: openInvolvesQuery, first: 30 }),
+  ]);
+
+  // Deduplicate by node ID
+  const seen = new Set<string>();
+  const allOpenNodes = [...openAuthorResult.search.nodes, ...openInvolvesResult.search.nodes];
+
+  for (const node of allOpenNodes) {
+    if (seen.has(node.id)) continue;
+    seen.add(node.id);
     await ctx.runMutation(internal.github.upsertPR, {
-      userId: account.userId as any,
+      userId: account.userId,
+      pr: mapPRNode(node),
+    });
+  }
+
+  // Backfill recently closed/merged PRs (last 30 days)
+  const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .split("T")[0];
+  const closedAuthorQuery = org
+    ? `author:${account.githubLogin} is:pr is:closed org:${org} closed:>=${since}`
+    : `author:${account.githubLogin} is:pr is:closed closed:>=${since}`;
+  const closedInvolvesQuery = org
+    ? `involves:${account.githubLogin} -author:${account.githubLogin} is:pr is:closed org:${org} closed:>=${since}`
+    : `involves:${account.githubLogin} -author:${account.githubLogin} is:pr is:closed closed:>=${since}`;
+
+  const [closedAuthorResult, closedInvolvesResult] = await Promise.all([
+    graphqlWithAuth<{ search: { nodes: PRNode[] } }>(PR_QUERY, { searchQuery: closedAuthorQuery, first: 20 }),
+    graphqlWithAuth<{ search: { nodes: PRNode[] } }>(PR_QUERY, { searchQuery: closedInvolvesQuery, first: 20 }),
+  ]);
+
+  const allClosedNodes = [...closedAuthorResult.search.nodes, ...closedInvolvesResult.search.nodes];
+
+  for (const node of allClosedNodes) {
+    if (seen.has(node.id)) continue;
+    seen.add(node.id);
+    await ctx.runMutation(internal.github.upsertPR, {
+      userId: account.userId,
       pr: mapPRNode(node),
     });
   }
@@ -195,7 +247,10 @@ export const pollPRsForUser = internalAction({
       internal.github.getGitHubAccountForUser,
       { userId },
     );
-    if (!account) throw new Error("No GitHub account found for user");
+    if (!account) {
+      console.log("No GitHub account found for user, skipping PR sync");
+      return;
+    }
 
     await fetchAndUpsertPRs(ctx, {
       userId: account.userId,
@@ -209,7 +264,7 @@ export const pollPRsForUser = internalAction({
 async function fetchAndProcessNotifications(
   ctx: ActionCtx,
   account: {
-    userId: string;
+    userId: Id<"users">;
     accessToken: string;
     lastNotificationsModified?: string;
   },
@@ -240,7 +295,7 @@ async function fetchAndProcessNotifications(
   const lastModified = response.headers.get("Last-Modified");
   if (lastModified) {
     await ctx.runMutation(internal.github.updateNotificationsModified, {
-      userId: account.userId as any,
+      userId: account.userId,
       lastModified,
     });
   }
@@ -253,23 +308,22 @@ async function fetchAndProcessNotifications(
     updated_at: string;
   }[] = await response.json();
 
+  // Map GitHub notification reasons to our notification types
+  const reasonToType: Record<string, NotificationType> = {
+    review_requested: "PR_CHANGES_REQ",
+    approval_requested: "PR_APPROVED",
+    approve: "PR_APPROVED",
+    state_change: "PR_MERGED",
+  };
+
   for (const n of notifications) {
-    // Map GitHub notification reason to our notification type
-    let type: string | null = null;
-    if (n.subject.type === "PullRequest") {
-      if (n.reason === "review_requested") {
-        type = "PR_CHANGES_REQ";
-      } else if (n.reason === "approval_requested" || n.reason === "approve") {
-        type = "PR_APPROVED";
-      } else if (n.reason === "state_change") {
-        type = "PR_MERGED";
-      }
-    }
-    if (!type) continue;
+    if (n.subject.type !== "PullRequest") continue;
+    const notifType = reasonToType[n.reason];
+    if (!notifType) continue;
 
     await ctx.runMutation(internal.notifications.createNotification, {
-      userId: account.userId as any,
-      type: type as any,
+      userId: account.userId,
+      type: notifType,
       title: n.subject.title,
       body: `${n.repository.full_name} — ${n.reason}`,
     });
@@ -306,7 +360,12 @@ export const pollNotificationsForUser = internalAction({
       internal.github.getGitHubAccountForUser,
       { userId },
     );
-    if (!account) throw new Error("No GitHub account found for user");
+    if (!account) {
+      console.log(
+        "No GitHub account found for user, skipping notification sync",
+      );
+      return;
+    }
 
     await fetchAndProcessNotifications(ctx, {
       userId: account.userId,

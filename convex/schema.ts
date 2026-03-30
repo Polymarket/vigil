@@ -22,6 +22,7 @@ export default defineSchema({
     provider: v.union(v.literal("github"), v.literal("vercel")),
     accessToken: v.string(),
     teamId: v.optional(v.string()),
+    teamSlug: v.optional(v.string()),
     vercelUsername: v.optional(v.string()),
     scopes: v.optional(v.string()),
     lastNotificationsModified: v.optional(v.string()),
@@ -51,6 +52,7 @@ export default defineSchema({
     repo: v.string(),
     authorLogin: v.string(),
     authorAvatarUrl: v.string(),
+    mergeable: v.optional(v.string()),
     reviewDecision: v.optional(v.string()),
     reviews: v.array(
       v.object({
@@ -78,6 +80,7 @@ export default defineSchema({
     userId: v.id("users"),
     vercelId: v.string(),
     url: v.string(),
+    teamSlug: v.optional(v.string()),
     state: v.union(
       v.literal("BUILDING"),
       v.literal("ERROR"),
@@ -96,6 +99,7 @@ export default defineSchema({
       githubCommitRef: v.optional(v.string()),
       githubCommitSha: v.optional(v.string()),
       githubCommitMessage: v.optional(v.string()),
+      githubCommitAuthorLogin: v.optional(v.string()),
       githubOrg: v.optional(v.string()),
       githubRepo: v.optional(v.string()),
     }),
@@ -122,6 +126,13 @@ export default defineSchema({
     relatedDeployment: v.optional(v.id("deployments")),
     read: v.boolean(),
     timestamp: v.number(),
+    // Denormalized display fields (populated at creation time)
+    prNumber: v.optional(v.number()),
+    prBranch: v.optional(v.string()),
+    prRepo: v.optional(v.string()),
+    deploymentUrl: v.optional(v.string()),
+    actorName: v.optional(v.string()),
+    actorAvatarUrl: v.optional(v.string()),
   })
     .index("by_userId_timestamp", ["userId", "timestamp"])
     .index("by_userId_read", ["userId", "read"]),
@@ -158,6 +169,7 @@ export default defineSchema({
     githubOrg: v.optional(v.string()),
     vercelTeamId: v.optional(v.string()),
     vercelProjectIds: v.optional(v.array(v.string())),
+    visibleDeploymentProjects: v.optional(v.array(v.string())),
     notifyOnPreviewDeploy: v.boolean(),
     notifyOnDeployFail: v.boolean(),
     notifyOnPRReview: v.boolean(),

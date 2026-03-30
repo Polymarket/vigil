@@ -15,6 +15,7 @@ export const getVercelAccounts = internalQuery({
 
     const results = [];
     for (const account of accounts) {
+      const user = await ctx.db.get(account.userId);
       const settings = await ctx.db
         .query("userSettings")
         .withIndex("by_userId", (q) => q.eq("userId", account.userId))
@@ -23,7 +24,9 @@ export const getVercelAccounts = internalQuery({
         userId: account.userId,
         accessToken: account.accessToken,
         teamId: account.teamId,
+        teamSlug: account.teamSlug,
         vercelProjectIds: settings?.vercelProjectIds ?? [],
+        githubLogin: user?.githubLogin,
       });
     }
     return results;
@@ -40,6 +43,7 @@ export const getVercelAccountForUser = internalQuery({
       )
       .unique();
     if (!account) return null;
+    const user = await ctx.db.get(userId);
     const settings = await ctx.db
       .query("userSettings")
       .withIndex("by_userId", (q) => q.eq("userId", userId))
@@ -48,7 +52,9 @@ export const getVercelAccountForUser = internalQuery({
       userId,
       accessToken: account.accessToken,
       teamId: account.teamId,
+      teamSlug: account.teamSlug,
       vercelProjectIds: settings?.vercelProjectIds ?? [],
+      githubLogin: user?.githubLogin,
     };
   },
 });
@@ -66,6 +72,7 @@ type DeploymentState =
 type DeploymentData = {
   vercelId: string;
   url: string;
+  teamSlug?: string;
   state: DeploymentState;
   target?: "production" | "preview";
   projectName: string;
@@ -75,6 +82,7 @@ type DeploymentData = {
     githubCommitRef?: string;
     githubCommitSha?: string;
     githubCommitMessage?: string;
+    githubCommitAuthorLogin?: string;
     githubOrg?: string;
     githubRepo?: string;
   };
@@ -95,33 +103,41 @@ async function upsertDeploymentData(
     const oldState = existing.state;
     await ctx.db.patch(existing._id, { ...deployment, lastSyncedAt: now });
 
+    // Shared denormalized fields for deploy notifications
+    const deployFields = {
+      deploymentUrl: deployment.url,
+      prBranch: deployment.meta.githubCommitRef,
+      prRepo: deployment.meta.githubOrg && deployment.meta.githubRepo
+        ? `${deployment.meta.githubOrg}/${deployment.meta.githubRepo}`
+        : undefined,
+    };
+
     // Notify on state changes
     if (deployment.state !== oldState) {
       if (deployment.state === "READY") {
-        const notifType =
-          deployment.target === "production" ? "PROD_DEPLOYED" : "DEPLOY_READY";
-        const title =
-          deployment.target === "production"
-            ? `Production deployed: ${deployment.projectName}`
-            : `Preview ready: ${deployment.projectName}`;
+        const isProd = deployment.target === "production";
         await ctx.db.insert("notifications", {
           userId,
-          type: notifType,
-          title,
+          type: isProd ? "PROD_DEPLOYED" : "DEPLOY_READY",
+          title: isProd
+            ? "Your PR was deployed in production"
+            : "A commit was deployed in the preview environment",
           body: deployment.url,
           relatedDeployment: existing._id,
           read: false,
           timestamp: now,
+          ...deployFields,
         });
       } else if (deployment.state === "ERROR") {
         await ctx.db.insert("notifications", {
           userId,
           type: "DEPLOY_FAILED",
-          title: `Deploy failed: ${deployment.projectName}`,
+          title: "A deployment on your branch failed",
           body: deployment.url,
           relatedDeployment: existing._id,
           read: false,
           timestamp: now,
+          ...deployFields,
         });
       } else if (
         deployment.state === "BUILDING" &&
@@ -130,11 +146,12 @@ async function upsertDeploymentData(
         await ctx.db.insert("notifications", {
           userId,
           type: "DEPLOY_STARTED",
-          title: `Deploy started: ${deployment.projectName}`,
+          title: "A commit was deployed in the preview environment",
           body: deployment.url,
           relatedDeployment: existing._id,
           read: false,
           timestamp: now,
+          ...deployFields,
         });
       }
     }
@@ -154,11 +171,16 @@ async function upsertDeploymentData(
       await ctx.db.insert("notifications", {
         userId,
         type: "DEPLOY_STARTED",
-        title: `Deploy started: ${deployment.projectName}`,
+        title: "A commit was deployed in the preview environment",
         body: deployment.url,
         relatedDeployment: deploymentId,
         read: false,
         timestamp: now,
+        deploymentUrl: deployment.url,
+        prBranch: deployment.meta.githubCommitRef,
+        prRepo: deployment.meta.githubOrg && deployment.meta.githubRepo
+          ? `${deployment.meta.githubOrg}/${deployment.meta.githubRepo}`
+          : undefined,
       });
     }
   }
@@ -172,6 +194,7 @@ export const upsertDeployment = internalMutation({
     deployment: v.object({
       vercelId: v.string(),
       url: v.string(),
+      teamSlug: v.optional(v.string()),
       state: v.union(
         v.literal("BUILDING"),
         v.literal("ERROR"),
@@ -190,6 +213,7 @@ export const upsertDeployment = internalMutation({
         githubCommitRef: v.optional(v.string()),
         githubCommitSha: v.optional(v.string()),
         githubCommitMessage: v.optional(v.string()),
+        githubCommitAuthorLogin: v.optional(v.string()),
         githubOrg: v.optional(v.string()),
         githubRepo: v.optional(v.string()),
       }),

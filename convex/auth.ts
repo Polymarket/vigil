@@ -89,6 +89,7 @@ export const storeVercelAccount = internalMutation({
     userId: v.id("users"),
     accessToken: v.string(),
     teamId: v.optional(v.string()),
+    teamSlug: v.optional(v.string()),
     vercelUsername: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -103,6 +104,7 @@ export const storeVercelAccount = internalMutation({
       await ctx.db.patch(existingAccount._id, {
         accessToken: args.accessToken,
         teamId: args.teamId,
+        teamSlug: args.teamSlug,
         vercelUsername: args.vercelUsername,
       });
     } else {
@@ -111,6 +113,7 @@ export const storeVercelAccount = internalMutation({
         provider: "vercel",
         accessToken: args.accessToken,
         teamId: args.teamId,
+        teamSlug: args.teamSlug,
         vercelUsername: args.vercelUsername,
       });
     }
@@ -118,6 +121,30 @@ export const storeVercelAccount = internalMutation({
 });
 
 // --- Public mutations ---
+
+export const saveVisibleProjects = authenticatedMutation({
+  args: { visibleDeploymentProjects: v.array(v.string()) },
+  handler: async (ctx, { userId, visibleDeploymentProjects }) => {
+    const existing = await ctx.db
+      .query("userSettings")
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
+      .unique();
+
+    if (existing) {
+      await ctx.db.patch(existing._id, { visibleDeploymentProjects });
+    } else {
+      await ctx.db.insert("userSettings", {
+        userId,
+        visibleDeploymentProjects,
+        notifyOnPreviewDeploy: true,
+        notifyOnDeployFail: true,
+        notifyOnPRReview: true,
+        notifyOnPRMerge: true,
+        notifyOnProdDeploy: true,
+      });
+    }
+  },
+});
 
 export const saveVercelSettings = authenticatedMutation({
   args: { vercelProjectIds: v.array(v.string()) },
@@ -139,6 +166,75 @@ export const saveVercelSettings = authenticatedMutation({
         notifyOnPRMerge: true,
         notifyOnProdDeploy: true,
       });
+    }
+  },
+});
+
+export const saveGithubOrg = authenticatedMutation({
+  args: { githubOrg: v.optional(v.string()) },
+  handler: async (ctx, { userId, githubOrg }) => {
+    const existing = await ctx.db
+      .query("userSettings")
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
+      .unique();
+
+    if (existing) {
+      await ctx.db.patch(existing._id, { githubOrg });
+    } else {
+      await ctx.db.insert("userSettings", {
+        userId,
+        githubOrg,
+        notifyOnPreviewDeploy: true,
+        notifyOnDeployFail: true,
+        notifyOnPRReview: true,
+        notifyOnPRMerge: true,
+        notifyOnProdDeploy: true,
+      });
+    }
+  },
+});
+
+export const saveNotificationSettings = authenticatedMutation({
+  args: {
+    notifyOnPreviewDeploy: v.boolean(),
+    notifyOnDeployFail: v.boolean(),
+    notifyOnPRReview: v.boolean(),
+    notifyOnPRMerge: v.boolean(),
+    notifyOnProdDeploy: v.boolean(),
+  },
+  handler: async (ctx, { userId, ...settings }) => {
+    const existing = await ctx.db
+      .query("userSettings")
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
+      .unique();
+
+    if (existing) {
+      await ctx.db.patch(existing._id, settings);
+    } else {
+      await ctx.db.insert("userSettings", { userId, ...settings });
+    }
+  },
+});
+
+export const disconnectVercel = authenticatedMutation({
+  args: {},
+  handler: async (ctx, { userId }) => {
+    const account = await ctx.db
+      .query("accounts")
+      .withIndex("by_userId_provider", (q) =>
+        q.eq("userId", userId).eq("provider", "vercel"),
+      )
+      .unique();
+    if (account) {
+      await ctx.db.delete(account._id);
+    }
+    // Clear vercel project selections
+    const settings = await ctx.db
+      .query("userSettings")
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
+      .unique();
+    if (settings) {
+      await ctx.db.patch(settings._id, { vercelProjectIds: [] });
     }
   },
 });

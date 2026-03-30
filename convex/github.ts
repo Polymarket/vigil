@@ -78,6 +78,7 @@ const prValidator = v.object({
   repo: v.string(),
   authorLogin: v.string(),
   authorAvatarUrl: v.string(),
+  mergeable: v.optional(v.string()),
   reviewDecision: v.optional(v.string()),
   reviews: v.array(
     v.object({
@@ -113,6 +114,7 @@ type PRData = {
   repo: string;
   authorLogin: string;
   authorAvatarUrl: string;
+  mergeable?: string;
   reviewDecision?: string;
   reviews: { author: string; state: string; submittedAt: string }[];
   checksState?: string;
@@ -136,6 +138,13 @@ async function upsertPRData(
 
     await ctx.db.patch(existing._id, { ...pr, lastSyncedAt: now });
 
+    // Shared denormalized fields for PR notifications
+    const prFields = {
+      prNumber: pr.number,
+      prBranch: pr.headRefName,
+      prRepo: pr.repo,
+    };
+
     // Notify on review decision changes
     if (pr.reviewDecision !== oldReviewDecision) {
       if (pr.reviewDecision === "APPROVED") {
@@ -147,6 +156,7 @@ async function upsertPRData(
           relatedPR: existing._id,
           read: false,
           timestamp: now,
+          ...prFields,
         });
       } else if (pr.reviewDecision === "CHANGES_REQUESTED") {
         await ctx.db.insert("notifications", {
@@ -157,6 +167,7 @@ async function upsertPRData(
           relatedPR: existing._id,
           read: false,
           timestamp: now,
+          ...prFields,
         });
       }
     }
@@ -171,6 +182,7 @@ async function upsertPRData(
         relatedPR: existing._id,
         read: false,
         timestamp: now,
+        ...prFields,
       });
     }
   } else {
@@ -261,25 +273,35 @@ export const handleWebhook = internalMutation({
         ];
         await ctx.db.patch(existing._id, { reviews, lastSyncedAt: now });
 
+        const webhookPrFields = {
+          prNumber: pr.number,
+          prBranch: pr.head.ref,
+          prRepo: pr.base.repo.full_name,
+          actorName: review.user.login,
+          actorAvatarUrl: review.user.avatar_url,
+        };
+
         if (review.state === "approved") {
           await ctx.db.insert("notifications", {
             userId,
             type: "PR_APPROVED",
-            title: `PR #${pr.number} approved by ${review.user.login}`,
+            title: `${review.user.login} approved your PR`,
             body: `${pr.title} in ${pr.base.repo.full_name}`,
             relatedPR: existing._id,
             read: false,
             timestamp: now,
+            ...webhookPrFields,
           });
         } else if (review.state === "changes_requested") {
           await ctx.db.insert("notifications", {
             userId,
             type: "PR_CHANGES_REQ",
-            title: `Changes requested on PR #${pr.number}`,
-            body: `${review.user.login} requested changes on ${pr.title}`,
+            title: `${review.user.login} requested changes`,
+            body: `${pr.title} in ${pr.base.repo.full_name}`,
             relatedPR: existing._id,
             read: false,
             timestamp: now,
+            ...webhookPrFields,
           });
         }
       }

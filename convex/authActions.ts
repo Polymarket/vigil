@@ -52,9 +52,14 @@ export const startDeviceFlow = action({
  * Returns { status: "pending" } or { status: "slow_down" } while waiting,
  * or { status: "success", sessionToken } on completion.
  */
+type PollResult =
+  | { status: "pending" }
+  | { status: "slow_down" }
+  | { status: "success"; sessionToken: string };
+
 export const pollDeviceFlow = action({
   args: { deviceCode: v.string() },
-  handler: async (ctx, { deviceCode }) => {
+  handler: async (ctx, { deviceCode }): Promise<PollResult> => {
     const clientId = process.env.GITHUB_CLIENT_ID;
     if (!clientId) {
       throw new Error("GITHUB_CLIENT_ID env var is not set");
@@ -86,34 +91,32 @@ export const pollDeviceFlow = action({
     const tokenData = await tokenResponse.json();
 
     if (tokenData.error === "authorization_pending") {
-      return { status: "pending" as const };
+      return { status: "pending" };
     }
     if (tokenData.error === "slow_down") {
-      return { status: "slow_down" as const };
+      return { status: "slow_down" };
     }
     if (tokenData.error) {
       throw new Error(`GitHub OAuth error: ${tokenData.error}`);
     }
 
-    const accessToken = tokenData.access_token as string;
+    const accessToken = String(tokenData.access_token);
 
     // Fetch GitHub user profile using Octokit
     const octokit = new Octokit({ auth: accessToken });
     const { data: user } = await octokit.users.getAuthenticated();
 
     // Upsert user, store token, create session
-    const { sessionToken } = await ctx.runMutation(
-      internal.auth.upsertUserAndCreateSession,
-      {
+    const result: { sessionToken: string; userId: string } =
+      await ctx.runMutation(internal.auth.upsertUserAndCreateSession, {
         githubLogin: user.login,
         name: user.name ?? user.login,
         avatarUrl: user.avatar_url,
         accessToken,
         scopes: "repo read:org notifications",
-      },
-    );
+      });
 
-    return { status: "success" as const, sessionToken };
+    return { status: "success", sessionToken: result.sessionToken };
   },
 });
 
@@ -123,8 +126,8 @@ export const pollDeviceFlow = action({
  * and returns the list of projects.
  */
 export const connectVercel = authenticatedAction({
-  args: { vercelToken: v.string() },
-  handler: async (ctx, { userId, vercelToken }) => {
+  args: { vercelToken: v.string(), teamId: v.optional(v.string()), teamSlug: v.optional(v.string()) },
+  handler: async (ctx, { userId, vercelToken, teamId: providedTeamId, teamSlug }) => {
     const vercel = new Vercel({ bearerToken: vercelToken });
 
     // Validate token by fetching user profile
@@ -133,28 +136,58 @@ export const connectVercel = authenticatedAction({
       throw new Error("Vercel token validation failed — check your token");
     }
     const vercelUsername = userData.user.username;
-    const teamId = userData.user.defaultTeamId ?? undefined;
+
+    // If no teamId provided, try to list teams and return them for selection
+    if (!providedTeamId) {
+      // Try fetching teams the token has access to
+      try {
+        const teamsResponse = await vercel.teams.getTeams({});
+        const teamsList = Array.isArray(teamsResponse)
+          ? teamsResponse
+          : (teamsResponse as { teams?: Array<{ id?: string; name?: string; slug?: string }> }).teams ?? [];
+
+        if (teamsList.length > 0) {
+          const teams = teamsList.map(
+            (t: { id?: string; name?: string; slug?: string }) => ({
+              id: t.id,
+              name: t.name ?? t.slug,
+              slug: t.slug,
+            }),
+          );
+          return { needsTeamSelection: true as const, teams, projects: [] as { id?: string; name?: string }[] };
+        }
+      } catch {
+        // Token may not have team list access — fall through to personal
+      }
+    }
+
+    const teamId = providedTeamId ?? userData.user.defaultTeamId ?? undefined;
 
     // Store the Vercel account
     await ctx.runMutation(internal.auth.storeVercelAccount, {
       userId,
       accessToken: vercelToken,
       teamId,
+      teamSlug,
       vercelUsername,
     });
 
-    // Fetch projects
-    const projectsData = await vercel.projects.getProjects(
+    // Fetch projects scoped to the team
+    const projectsResponse = await vercel.projects.getProjects(
       teamId ? { teamId } : {},
     );
 
-    const projects = (projectsData.projects ?? []).map(
+    const projectsList = Array.isArray(projectsResponse)
+      ? projectsResponse
+      : projectsResponse.projects;
+
+    const projects = projectsList.map(
       (p: { id?: string; name?: string }) => ({
         id: p.id,
         name: p.name,
       }),
     );
 
-    return { projects, teamId };
+    return { needsTeamSelection: false as const, teams: [] as { id?: string; name?: string }[], projects, teamId };
   },
 });

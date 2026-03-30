@@ -9,11 +9,8 @@ crons.interval(
   internal.githubActions.pollPRs,
 );
 
-crons.interval(
-  "poll GitHub notifications",
-  { seconds: 15 },
-  internal.githubActions.pollNotifications,
-);
+// Notifications are generated internally by PR/deployment upserts,
+// not mirrored from GitHub's notification API.
 
 crons.interval(
   "poll Vercel deployments",
