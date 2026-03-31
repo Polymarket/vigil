@@ -2,7 +2,7 @@
   "name": "vigil",
   "version": "1.0.0",
   "description": "",
-  "main": "out/main/main.mjs",
+  "main": "out/main/main.js",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
@@ -36,11 +36,11 @@
     "@types/node": "^25.5.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
-    "@vitejs/plugin-react": "^6.0.1",
+    "@vitejs/plugin-react": "^5.0.0",
     "electron": "^41.1.0",
     "electron-vite": "^5.0.0",
     "tailwindcss": "^4.2.2",
-    "typescript": "^6.0.2",
-    "vite": "^8.0.3"
+    "typescript": "^5.5.0",
+    "vite": "^7.0.0"
   }
 }

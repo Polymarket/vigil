@@ -194,6 +194,7 @@ export const getUserProfile = authenticatedQuery({
       avatarUrl: user.avatarUrl,
       vercelConnected: !!vercelAccount,
       vercelUsername: vercelAccount?.vercelUsername ?? null,
+      vercelTeamSlug: vercelAccount?.teamSlug ?? null,
       settings: settings
         ? {
             githubOrg: settings.githubOrg,

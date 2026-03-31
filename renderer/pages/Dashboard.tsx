@@ -20,6 +20,7 @@ import {
 } from "../components/dashboard/FilterTabs";
 import { Footer } from "../components/Footer";
 import { SettingsOverlay } from "./SettingsOverlay";
+import { useCurrentUser } from "../hooks/useCurrentUser";
 
 export function Dashboard() {
   const { sessionToken } = useSession();
@@ -94,14 +95,21 @@ class ErrorBoundary extends Component<
 
 function PreviewSection() {
   const { sessionToken } = useSession();
+  const profile = useCurrentUser();
   const deployments = useQuery(
     api.queries.getDeployments,
     sessionToken ? { sessionToken } : "skip",
   );
 
+  const vercelUrl = profile?.vercelTeamSlug
+    ? `https://vercel.com/${profile.vercelTeamSlug}/~/deployments`
+    : profile?.vercelConnected
+      ? "https://vercel.com/dashboard"
+      : undefined;
+
   return (
     <section className="flex shrink-0 flex-col gap-3">
-      <SectionTitle>Preview</SectionTitle>
+      <SectionTitle href={vercelUrl}>Preview</SectionTitle>
       <ScrollArea orientation="horizontal">
         <div className="flex gap-3">
           {deployments === undefined ? (
@@ -125,6 +133,7 @@ function PreviewSection() {
 
 function KitchenSection() {
   const { sessionToken } = useSession();
+  const profile = useCurrentUser();
 
   const [activeTab, setActiveTab] = useState<KitchenTab>("open");
 
@@ -148,10 +157,15 @@ function KitchenSection() {
     return openPRs.filter((pr) => !pr.isDraft);
   }, [activeTab, openPRs, closedPRs]);
 
+  const githubOrg = profile?.settings?.githubOrg;
+  const githubPrsUrl = githubOrg
+    ? `https://github.com/pulls?q=is%3Aopen+is%3Apr+org%3A${githubOrg}`
+    : "https://github.com/pulls";
+
   return (
     <section className="flex flex-1 flex-col gap-3 min-w-0 min-h-0">
       <div className="flex shrink-0 items-center gap-3">
-        <SectionTitle>Kitchen</SectionTitle>
+        <SectionTitle href={githubPrsUrl}>Kitchen</SectionTitle>
         <FilterTabs
           activeTab={activeTab}
           onTabChange={setActiveTab}

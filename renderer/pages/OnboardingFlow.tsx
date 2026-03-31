@@ -1,20 +1,11 @@
-import { useState, useEffect, useRef } from "react";
-import { useAction, useMutation } from "convex/react";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { useAction } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import { useSession } from "../context/SessionContext";
-import { Button } from "../components/ui/button";
-import { Input } from "../components/ui/input";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "../components/ui/card";
-import { Badge } from "../components/ui/badge";
 import { CentralIcon } from "@central-icons-react/all";
+import heroImg from "../assets/hero.png";
 
-type Step = "github" | "vercel";
+type Step = "landing" | "github" | "vercel" | "syncing";
 
 interface DeviceFlowState {
   deviceCode: string;
@@ -24,361 +15,451 @@ interface DeviceFlowState {
 }
 
 export function OnboardingFlow() {
-  const [step, setStep] = useState<Step>("github");
   const { setSessionToken } = useSession();
+  const [step, setStep] = useState<Step>("landing");
+  const sessionTokenRef = useRef<string | null>(null);
+  const [deviceFlow, setDeviceFlow] = useState<DeviceFlowState | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  if (step === "github") {
-    return <GitHubStep onSuccess={() => setStep("vercel")} setSessionToken={setSessionToken} />;
-  }
-
-  return <VercelStep onDone={() => {}} />;
-}
-
-function GitHubStep({
-  onSuccess,
-  setSessionToken,
-}: {
-  onSuccess: () => void;
-  setSessionToken: (token: string) => Promise<void>;
-}) {
   const startFlow = useAction(api.authActions.startDeviceFlow);
   const pollFlow = useAction(api.authActions.pollDeviceFlow);
-  const [flowState, setFlowState] = useState<DeviceFlowState | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [isStarting, setIsStarting] = useState(false);
+  const connectVercel = useAction(api.authActions.connectVercel);
+  const syncNow = useAction(api.sync.syncNow);
 
-  // Store callbacks in refs so the polling effect doesn't re-subscribe
+  // Refs for stable references in effects
   const pollFlowRef = useRef(pollFlow);
   pollFlowRef.current = pollFlow;
-  const onSuccessRef = useRef(onSuccess);
-  onSuccessRef.current = onSuccess;
   const setSessionTokenRef = useRef(setSessionToken);
   setSessionTokenRef.current = setSessionToken;
 
-  const handleStart = async () => {
-    setIsStarting(true);
+  // ── Landing → Start GitHub device flow ──
+  const handleSignUp = useCallback(async () => {
     setError(null);
     try {
       const result = await startFlow({});
-      setFlowState({
+      setDeviceFlow({
         deviceCode: result.deviceCode,
         userCode: result.userCode,
         verificationUri: result.verificationUri,
         interval: result.interval,
       });
-      window.electronAPI.openExternal(result.verificationUri);
+      // Auto-copy the code
+      await navigator.clipboard.writeText(result.userCode);
+      setStep("github");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to start auth flow");
-    } finally {
-      setIsStarting(false);
     }
-  };
+  }, [startFlow]);
 
-  // Poll for completion — only re-run when flowState changes
+  // ── Step 1: Poll for GitHub auth completion ──
   useEffect(() => {
-    if (!flowState) return;
+    if (step !== "github" || !deviceFlow) return;
 
     let cancelled = false;
     let consecutiveErrors = 0;
-    let wakeUp: (() => void) | null = null;
-    const intervalMs = (flowState.interval || 5) * 1000;
+    let polling = false;
+    const intervalMs = (deviceFlow.interval || 5) * 1000;
 
-    const sleep = () =>
-      new Promise<void>((resolve) => {
-        wakeUp = resolve;
-        setTimeout(resolve, intervalMs);
-      });
-
-    const onFocus = () => wakeUp?.();
-    window.addEventListener("focus", onFocus);
-
-    const poll = async () => {
-      while (!cancelled) {
-        await sleep();
-        if (cancelled) break;
-        try {
-          const result = await pollFlowRef.current({
-            deviceCode: flowState.deviceCode,
-          });
-          if (cancelled) break;
-          consecutiveErrors = 0;
-          if (result.status === "success") {
-            await setSessionTokenRef.current(result.sessionToken);
-            onSuccessRef.current();
-            return;
-          }
-        } catch (e) {
-          if (cancelled) break;
-          consecutiveErrors++;
-          console.warn(`Poll attempt failed (${consecutiveErrors}):`, e);
-          if (consecutiveErrors >= 5) {
-            setError(e instanceof Error ? e.message : "Polling failed");
-            return;
-          }
+    const doPoll = async () => {
+      if (cancelled || polling) return;
+      polling = true;
+      try {
+        const result = await pollFlowRef.current({
+          deviceCode: deviceFlow.deviceCode,
+        });
+        if (cancelled) return;
+        consecutiveErrors = 0;
+        if (result.status === "success") {
+          sessionTokenRef.current = result.sessionToken;
+          await window.electronAPI.storeSession(result.sessionToken);
+          setStep("vercel");
         }
+      } catch (e) {
+        if (cancelled) return;
+        consecutiveErrors++;
+        if (consecutiveErrors >= 5) {
+          setError(e instanceof Error ? e.message : "Polling failed");
+        }
+      } finally {
+        polling = false;
       }
     };
 
-    poll();
+    // Poll on a regular interval
+    const timer = setInterval(doPoll, intervalMs);
+
+    // Also poll immediately when the window regains focus
+    const onFocus = () => doPoll();
+    window.addEventListener("focus", onFocus);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") doPoll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       cancelled = true;
+      clearInterval(timer);
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [flowState]);
+  }, [step, deviceFlow]);
 
-  const copyCode = () => {
-    if (flowState) {
-      navigator.clipboard.writeText(flowState.userCode);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
+  // ── Step 2: Vercel token ──
+  const [hasOpenedVercel, setHasOpenedVercel] = useState(false);
+  const [vercelConnecting, setVercelConnecting] = useState(false);
+  const vercelTokenRef = useRef<string | null>(null);
+  const [teams, setTeams] = useState<
+    Array<{ id?: string; name?: string; slug?: string }>
+  >([]);
+
+  const handleOpenVercel = () => {
+    window.electronAPI.openExternal("https://vercel.com/account/tokens");
+    setHasOpenedVercel(true);
   };
 
-  return (
-    <div className="flex h-screen items-center justify-center p-8">
-      <Card className="w-full max-w-md border-zinc-800 bg-zinc-950">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-xl">
-            <CentralIcon
-              join="round"
-              fill="outlined"
-              radius="1"
-              stroke="1.5"
-              name="IconGithub"
-              size={24}
-            />
-            Sign in with GitHub
-          </CardTitle>
-          <CardDescription>
-            Connect your GitHub account to track pull requests and notifications.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {!flowState ? (
-            <div className="space-y-4">
-              <Button
-                onClick={handleStart}
-                disabled={isStarting}
-                className="w-full"
-              >
-                {isStarting ? "Starting..." : "Sign in with GitHub"}
-              </Button>
-              {error && (
-                <p className="text-sm text-red-400">{error}</p>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-6">
-              <div className="space-y-2">
-                <p className="text-sm text-zinc-400">
-                  Enter this code on GitHub:
-                </p>
-                <div className="flex items-center gap-2">
-                  <code className="flex-1 rounded-lg bg-zinc-900 px-4 py-3 text-center font-mono text-2xl tracking-[0.3em] text-zinc-50">
-                    {flowState.userCode}
-                  </code>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    onClick={copyCode}
-                    className="shrink-0"
-                  >
-                    <CentralIcon
-                      join="round"
-                      fill="outlined"
-                      radius="1"
-                      stroke="1.5"
-                      name={copied ? "IconCheckmark1" : "IconClipboard"}
-                      size={16}
-                    />
-                  </Button>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 text-sm text-zinc-400">
-                <div className="h-4 w-4 animate-spin rounded-full border-2 border-zinc-700 border-t-zinc-400" />
-                Waiting for authorization...
-              </div>
-
-              {error && (
-                <p className="text-sm text-red-400">{error}</p>
-              )}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-function VercelStep({ onDone }: { onDone: () => void }) {
-  const { sessionToken } = useSession();
-  const connectVercel = useAction(api.authActions.connectVercel);
-  const saveSettings = useMutation(api.auth.saveVercelSettings);
-  const [token, setToken] = useState("");
-  const [isConnecting, setIsConnecting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [teams, setTeams] = useState<Array<{ id?: string; name?: string; slug?: string }>>([]);
-  const [projects, setProjects] = useState<
-    Array<{ id?: string; name?: string }>
-  >([]);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-
-  const handleConnect = async (teamId?: string, teamSlug?: string) => {
-    if (!sessionToken || !token.trim()) return;
-    setIsConnecting(true);
+  const handlePasteToken = async () => {
+    const token = await navigator.clipboard.readText();
+    if (!token.trim() || !sessionTokenRef.current) return;
+    vercelTokenRef.current = token.trim();
+    setVercelConnecting(true);
     setError(null);
     try {
       const result = await connectVercel({
-        sessionToken,
+        sessionToken: sessionTokenRef.current,
         vercelToken: token.trim(),
-        teamId,
-        teamSlug,
       });
       if (result.needsTeamSelection && result.teams.length > 0) {
         setTeams(result.teams);
       } else {
-        setProjects(result.projects);
-        const allIds = new Set(
-          result.projects
-            .map((p) => p.id)
-            .filter((id): id is string => !!id),
-        );
-        setSelectedIds(allIds);
+        setStep("syncing");
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to connect Vercel");
+      setError(
+        e instanceof Error ? e.message : "Failed to connect Vercel",
+      );
     } finally {
-      setIsConnecting(false);
+      setVercelConnecting(false);
     }
   };
 
-  const toggleProject = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const handleTeamSelect = async (
+    teamId?: string,
+    teamSlug?: string,
+  ) => {
+    if (!sessionTokenRef.current || !vercelTokenRef.current) return;
+    setVercelConnecting(true);
+    setError(null);
+    try {
+      await connectVercel({
+        sessionToken: sessionTokenRef.current,
+        vercelToken: vercelTokenRef.current,
+        teamId,
+        teamSlug,
+      });
+      setTeams([]);
+      setStep("syncing");
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Failed to connect Vercel",
+      );
+    } finally {
+      setVercelConnecting(false);
+    }
   };
 
-  const handleDone = async () => {
-    if (!sessionToken) return;
-    await saveSettings({
-      sessionToken,
-      vercelProjectIds: [...selectedIds],
-    });
-    onDone();
-  };
+  // ── Step 3: Syncing ──
+  useEffect(() => {
+    if (step !== "syncing" || !sessionTokenRef.current) return;
+    let cancelled = false;
+    const run = async () => {
+      try {
+        await syncNow({ sessionToken: sessionTokenRef.current! });
+      } catch {
+        // Partial sync is fine
+      }
+      if (cancelled) return;
+      // Now persist session to context → triggers Dashboard
+      await setSessionTokenRef.current(sessionTokenRef.current!);
+    };
+    run();
+    return () => {
+      cancelled = true;
+    };
+  }, [step, syncNow]);
 
+  // ── Render ──
   return (
-    <div className="flex h-screen items-center justify-center p-8">
-      <Card className="w-full max-w-md border-zinc-800 bg-zinc-950">
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <CardTitle className="flex items-center gap-2 text-xl">
+    <div className="flex h-screen flex-col items-center overflow-hidden bg-page">
+      {/* Drag region */}
+      <div data-drag-region className="h-3 w-full shrink-0" />
+
+      <div className="flex flex-1 flex-col items-start gap-6 w-[688px] py-12 overflow-hidden">
+        {/* Hero image */}
+        <div className="relative h-[688px] w-full shrink-0 overflow-hidden">
+          <img
+            src={heroImg}
+            alt=""
+            className="absolute inset-0 h-full w-full object-cover -scale-x-100"
+          />
+          <p
+            className="absolute left-3 bottom-0 font-heading text-[68px] font-semibold leading-[48px] tracking-[-3px] text-[#797f86] mix-blend-plus-lighter opacity-45"
+          >
+            Vigil
+          </p>
+        </div>
+
+        {/* Bottom content area */}
+        {step === "landing" && (
+          <LandingContent onSignUp={handleSignUp} error={error} />
+        )}
+        {step === "github" && deviceFlow && (
+          <StepBar currentStep={1}>
+            <StepContent label="Step 1">
+              <p className="mb-3 text-[12px] font-[450] leading-4 tracking-[-0.24px] text-text-muted">
+                <span>The code </span>
+                <span className="font-medium text-white">
+                  {deviceFlow.userCode}
+                </span>
+                <span>
+                  {" "}
+                  has been copied to your clipboard. Use it to authenticate
+                  with Github below. Make sure to grant permissions to
+                  organizations you&apos;d like to watch with Vigil.
+                </span>
+              </p>
+              <OnboardingButton
+                onClick={() =>
+                  window.electronAPI.openExternal(
+                    deviceFlow.verificationUri,
+                  )
+                }
+                icon
+                className="w-fit"
+              >
+                Open Github
+              </OnboardingButton>
+              {error && (
+                <p className="text-[12px] text-status-red">{error}</p>
+              )}
+            </StepContent>
+          </StepBar>
+        )}
+        {step === "vercel" && (
+          <StepBar currentStep={2}>
+            <StepContent label="Step 2">
+              <p className="mb-3 text-[12px] font-[450] leading-4 tracking-[-0.24px] text-text-muted">
+                A Vercel Personal Access Token is needed to keep an eye on
+                your preview deployments. Generate one with the link below
+                with access to the organizations you want to track with
+                Vigil. Make sure to copy the token.
+              </p>
+              {teams.length > 0 ? (
+                <div className="flex flex-col gap-1">
+                  <p className="text-[12px] font-[450] tracking-[-0.24px] text-[#aaacae]">
+                    Select a team:
+                  </p>
+                  <div className="flex gap-1">
+                    {teams.map((t) => (
+                      <OnboardingButton
+                        key={t.id}
+                        onClick={() =>
+                          handleTeamSelect(t.id, t.slug)
+                        }
+                      >
+                        {t.name ?? t.id ?? "Team"}
+                      </OnboardingButton>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex w-fit gap-1">
+                  <OnboardingButton
+                    onClick={handleOpenVercel}
+                    icon
+                  >
+                    Open Vercel
+                  </OnboardingButton>
+                  <OnboardingButton
+                    onClick={handlePasteToken}
+                    disabled={vercelConnecting}
+                    className={
+                      hasOpenedVercel
+                        ? "opacity-100 transition-opacity duration-500"
+                        : "opacity-40"
+                    }
+                  >
+                    {vercelConnecting ? "Connecting..." : "Paste Token"}
+                  </OnboardingButton>
+                </div>
+              )}
+              {error && (
+                <p className="text-[12px] text-status-red">{error}</p>
+              )}
+            </StepContent>
+          </StepBar>
+        )}
+        {step === "syncing" && (
+          <StepBar currentStep={3}>
+            <StepContent label="Step 3">
+              <p className="mb-3 text-[12px] font-[450] leading-[14px] tracking-[-0.24px] text-text-muted">
+                Your projects and work is now being synced. This
+                shouldn&apos;t take long.
+              </p>
               <CentralIcon
+                name="IconLoader"
+                size={14}
+                className="animate-spin text-text-muted"
                 join="round"
                 fill="outlined"
                 radius="1"
                 stroke="1.5"
-                name="IconRocket"
-                size={24}
               />
-              Connect Vercel
-            </CardTitle>
-            <Badge variant="secondary">Step 2</Badge>
-          </div>
-          <CardDescription>
-            Paste a Vercel personal access token to track deployments.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {teams.length > 0 && projects.length === 0 ? (
-            <div className="space-y-4">
-              <p className="text-sm text-zinc-400">
-                Select a team:
-              </p>
-              <div className="space-y-1">
-                {teams.map((t) => (
-                  <button
-                    key={t.id}
-                    onClick={() => {
-                      setTeams([]);
-                      handleConnect(t.id, t.slug);
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-zinc-50 hover:bg-zinc-900"
-                  >
-                    {t.name ?? t.id}
-                  </button>
-                ))}
-              </div>
-              {error && (
-                <p className="text-sm text-red-400">{error}</p>
-              )}
-            </div>
-          ) : projects.length === 0 ? (
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <Input
-                  type="password"
-                  placeholder="Paste your Vercel token..."
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && handleConnect()}
-                />
-                <button
-                  onClick={() =>
-                    window.electronAPI.openExternal(
-                      "https://vercel.com/account/tokens",
-                    )
-                  }
-                  className="text-xs text-zinc-500 underline hover:text-zinc-300"
-                >
-                  Create a token at vercel.com/account/tokens
-                </button>
-              </div>
-              <Button
-                onClick={() => handleConnect()}
-                disabled={isConnecting || !token.trim()}
-                className="w-full"
-              >
-                {isConnecting ? "Connecting..." : "Connect"}
-              </Button>
-              {error && (
-                <p className="text-sm text-red-400">{error}</p>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <p className="text-sm text-zinc-400">
-                Select projects to track:
-              </p>
-              <div className="max-h-48 space-y-1 overflow-y-auto">
-                {projects.map((p) => (
-                  <label
-                    key={p.id}
-                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-zinc-900"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.has(p.id ?? "")}
-                      onChange={() => p.id && toggleProject(p.id)}
-                      className="rounded border-zinc-700"
-                    />
-                    <span className="text-sm">{p.name ?? p.id}</span>
-                  </label>
-                ))}
-              </div>
-              <Button onClick={handleDone} className="w-full">
-                Done
-              </Button>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+            </StepContent>
+          </StepBar>
+        )}
+      </div>
     </div>
+  );
+}
+
+/* ─── Landing content ──────────────────────────────────── */
+
+function LandingContent({
+  onSignUp,
+  error,
+}: {
+  onSignUp: () => void;
+  error: string | null;
+}) {
+  const [isStarting, setIsStarting] = useState(false);
+
+  const handleClick = async () => {
+    setIsStarting(true);
+    await onSignUp();
+    setIsStarting(false);
+  };
+
+  return (
+    <div className="flex flex-col gap-3 px-3">
+      <div className="flex gap-[21px] text-[14px] font-[450] leading-[18px] tracking-[-0.24px] text-text-muted">
+        <p className="w-[280px] shrink-0">
+          Vigil is a small tool I built to stay present with my work. It
+          gathers your open pull requests, deployments, and notifications
+          into one minimal view
+        </p>
+        <p className="w-[280px] shrink-0">
+          Desktop alerts, a menu bar, and SMS when it matters. I built it
+          for myself first. I hope it earns a place in your workflow as
+          well.
+        </p>
+      </div>
+      <OnboardingButton onClick={handleClick} disabled={isStarting} className="w-fit">
+        {isStarting ? "Starting..." : "Sign up"}
+      </OnboardingButton>
+      {error && (
+        <p className="text-[12px] text-status-red">{error}</p>
+      )}
+    </div>
+  );
+}
+
+/* ─── Step bar with indicators ─────────────────────────── */
+
+function StepBar({
+  currentStep,
+  children,
+}: {
+  currentStep: 1 | 2 | 3;
+  children: React.ReactNode;
+}) {
+  const steps = [1, 2, 3] as const;
+  const futureSteps = steps.filter((s) => s > currentStep);
+
+  return (
+    <div className="flex h-[88px] w-full shrink-0 items-start">
+      {/* Active step content */}
+      <div className="flex h-full flex-1 min-w-0 border-l-[0.5px] border-border-card">
+        {children}
+      </div>
+      {/* Future step labels */}
+      {futureSteps.map((s) => (
+        <div
+          key={s}
+          className="flex h-full shrink-0 flex-col items-start border-l-[0.5px] border-border-card pl-3 pr-3"
+        >
+          <p className="text-[12px] font-[450] leading-[14px] tracking-[-0.24px] text-[#aaacae]">
+            Step {s}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ─── Step content wrapper ─────────────────────────────── */
+
+function StepContent({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex h-full flex-1 flex-col justify-between min-w-0 pl-3">
+      <div className="flex flex-col gap-1">
+        <p className="text-[12px] font-[450] leading-[12px] tracking-[-0.24px] text-[#aaacae]">
+          {label}
+        </p>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/* ─── Shared pill button matching Figma design ─────────── */
+
+function OnboardingButton({
+  children,
+  onClick,
+  disabled,
+  icon,
+  className = "",
+}: {
+  children: React.ReactNode;
+  onClick?: () => void;
+  disabled?: boolean;
+  icon?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      className={`relative flex shrink-0 cursor-pointer items-center justify-center gap-1 overflow-hidden rounded-[6px] border-[0.5px] border-border-btn px-[10px] py-[6px] transition-colors hover:bg-white/[0.03] disabled:pointer-events-none disabled:opacity-50 ${className}`}
+    >
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-0 rounded-[6px] bg-surface-dark"
+      />
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-0 rounded-[inherit] shadow-[inset_0px_1px_3px_0px_rgba(0,0,0,0.25)]"
+      />
+      <span className="relative text-[12px] font-medium leading-normal tracking-[-0.33px] text-text-btn whitespace-nowrap">
+        {children}
+      </span>
+      {icon && (
+        <CentralIcon
+          name="IconArrowUpRight"
+          size={12}
+          className="relative text-text-btn"
+          join="round"
+          fill="outlined"
+          radius="1"
+          stroke="1.5"
+        />
+      )}
+    </button>
   );
 }
