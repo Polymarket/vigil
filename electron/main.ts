@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, safeStorage, Notification, shell, nativeImage } from "electron";
+import { app, BrowserWindow, ipcMain, safeStorage, Notification, shell } from "electron";
 import { ConvexClient } from "convex/browser";
 import { api } from "../convex/_generated/api";
 import path from "path";
@@ -7,7 +7,66 @@ import fs from "fs";
 const CONVEX_URL = process.env.CONVEX_URL ?? "https://next-pika-124.convex.cloud";
 const SESSION_FILE = path.join(app.getPath("userData"), "session.enc");
 
+// Only these two schemes are ever handed to the OS URL handler.
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(["https:", "http:"]);
+
+// Minimal set of web permissions required for user onboarding clipboard flows
+const ALLOWED_PERMISSIONS = new Set(["clipboard-read", "clipboard-sanitized-write"]);
+
 let mainWindow: BrowserWindow | null = null;
+
+/**
+ * Decides whether a renderer-supplied string may be passed to
+ * `shell.openExternal`.
+ */
+function isSafeExternalUrl(url: unknown): url is string {
+  if (typeof url !== "string" || url.length === 0) return false;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+
+  return ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol);
+}
+
+/**
+ * Opens a URL in the user's browser if it is an allowed scheme,
+ * logging rejections rather than throwing.
+ */
+function openExternalIfSafe(url: unknown): void {
+  if (!isSafeExternalUrl(url)) {
+    console.warn("Refusing to open external URL with a disallowed scheme:", url);
+    return;
+  }
+  void shell.openExternal(url);
+}
+
+/**
+ * Validates whether a navigation target belongs strictly to the application.
+ */
+function isInternalUrl(url: string): boolean {
+  const rendererUrl = process.env.ELECTRON_RENDERER_URL;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+
+  if (rendererUrl) {
+    try {
+      return parsed.origin === new URL(rendererUrl).origin;
+    } catch {
+      return false;
+    }
+  }
+
+  return parsed.protocol === "file:";
+}
 
 // ── Session token storage (encrypted at rest) ──
 
@@ -17,7 +76,8 @@ function readStoredToken(): string | null {
     const encrypted = fs.readFileSync(SESSION_FILE);
     if (!safeStorage.isEncryptionAvailable()) return null;
     return safeStorage.decryptString(encrypted);
-  } catch {
+  } catch (error) {
+    console.error("Failed to read the stored session token:", error);
     return null;
   }
 }
@@ -40,7 +100,10 @@ function clearToken(): void {
 
 // ── IPC handlers ──
 
-ipcMain.handle("store-session", (_event, token: string) => {
+ipcMain.handle("store-session", (_event, token: unknown) => {
+  if (typeof token !== "string" || token.length === 0) {
+    throw new Error("store-session expects a non-empty string token");
+  }
   storeToken(token);
   startNotificationSubscription(token);
 });
@@ -54,8 +117,8 @@ ipcMain.handle("clear-session", () => {
   stopNotificationSubscription();
 });
 
-ipcMain.handle("open-external", (_event, url: string) => {
-  shell.openExternal(url);
+ipcMain.handle("open-external", (_event, url: unknown) => {
+  openExternalIfSafe(url);
 });
 
 // ── Native notification bridge ──
@@ -66,7 +129,6 @@ let lastSeenTimestamp = Date.now();
 function startNotificationSubscription(sessionToken: string) {
   stopNotificationSubscription();
 
-  // Set baseline to now so we only fire for truly new notifications
   lastSeenTimestamp = Date.now();
   let isFirstUpdate = true;
 
@@ -77,7 +139,6 @@ function startNotificationSubscription(sessionToken: string) {
     (notifications: Array<{ title: string; body: string; timestamp: number }>) => {
       if (!notifications) return;
 
-      // Skip the initial snapshot — only fire for subsequent updates
       if (isFirstUpdate) {
         isFirstUpdate = false;
         if (notifications.length > 0) {
@@ -122,8 +183,34 @@ function createWindow() {
       preload: path.join(__dirname, "../preload/preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    openExternalIfSafe(url);
+    return { action: "deny" };
+  });
+
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    if (isInternalUrl(url)) return;
+    event.preventDefault();
+    openExternalIfSafe(url);
+  });
+
+  mainWindow.webContents.on("will-redirect", (event, url) => {
+    if (isInternalUrl(url)) return;
+    event.preventDefault();
+    openExternalIfSafe(url);
+  });
+
+  mainWindow.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
+    if (ALLOWED_PERMISSIONS.has(permission)) {
+      callback(true);
+      return;
+    }
+    console.warn(`Denied renderer permission request: ${permission}`);
+    callback(false);
   });
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -132,11 +219,24 @@ function createWindow() {
     mainWindow.loadFile(path.join(__dirname, "../renderer/index.html"));
   }
 
-
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
 }
+
+// Global protection across all WebContents instances
+app.on("web-contents-created", (_event, contents) => {
+  contents.on("will-attach-webview", (event) => {
+    console.warn("Refused to attach a <webview> tag");
+    event.preventDefault();
+  });
+
+  // Guard window creation on all web contents to prevent unhandled popups
+  contents.setWindowOpenHandler(({ url }) => {
+    openExternalIfSafe(url);
+    return { action: "deny" };
+  });
+});
 
 app.whenReady().then(() => {
   if (process.platform === "darwin") {
@@ -144,7 +244,6 @@ app.whenReady().then(() => {
   }
   createWindow();
 
-  // Start notification subscription if we have a stored session
   const token = readStoredToken();
   if (token) {
     startNotificationSubscription(token);
