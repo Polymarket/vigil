@@ -10,6 +10,9 @@ const SESSION_FILE = path.join(app.getPath("userData"), "session.enc");
 // Only these two schemes are ever handed to the OS URL handler.
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(["https:", "http:"]);
 
+// Minimal set of web permissions required for user onboarding clipboard flows
+const ALLOWED_PERMISSIONS = new Set(["clipboard-read", "clipboard-sanitized-write"]);
+
 let mainWindow: BrowserWindow | null = null;
 
 /**
@@ -202,6 +205,10 @@ function createWindow() {
   });
 
   mainWindow.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
+    if (ALLOWED_PERMISSIONS.has(permission)) {
+      callback(true);
+      return;
+    }
     console.warn(`Denied renderer permission request: ${permission}`);
     callback(false);
   });
