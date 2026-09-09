@@ -3,6 +3,42 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Content Security Policy. The renderer previously shipped without one, so a
+      script injected into the page (through remote GitHub/Vercel data rendered by
+      the dashboard, or a compromised bundled dependency) could load further code
+      from any host and exfiltrate to any host. This is delivered as a meta tag
+      rather than a response header because in a packaged build the document is
+      loaded over `file://`, where Electron's `onHeadersReceived` does not apply.
+
+      Notes on the individual directives:
+      - `script-src` keeps `'unsafe-inline'` because Vite injects an inline module
+        preamble for React Refresh in `electron-vite dev`. Removing it requires a
+        nonce-emitting build step, so it is left in rather than silently breaking
+        development; it is the one directive here that is weaker than it should be.
+      - `style-src` needs `'unsafe-inline'` for the styles Tailwind and Radix set
+        on elements at runtime, and the Google Fonts host for the stylesheet
+        linked below.
+      - `connect-src` is scheme-bound rather than host-bound because the Convex
+        deployment is configurable through `VITE_CONVEX_URL`; the `ws://localhost`
+        entry is the dev server's HMR socket.
+      - `object-src`, `frame-src`, `base-uri` and `form-action` are locked down
+        outright: nothing in this app embeds plugins or frames, sets a `<base>`, or
+        submits a form.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self';
+               script-src 'self' 'unsafe-inline';
+               style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
+               font-src 'self' data: https://fonts.gstatic.com;
+               img-src 'self' data: blob: https:;
+               connect-src 'self' https: wss: ws://localhost:* http://localhost:*;
+               object-src 'none';
+               frame-src 'none';
+               base-uri 'self';
+               form-action 'none';"
+    />
     <title>Vigil</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
